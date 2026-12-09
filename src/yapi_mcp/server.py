@@ -7,7 +7,7 @@ from typing import Any
 
 from mcp.server import MCPServer
 
-from .client import YapiError, open_client
+from .client import YapiError, login_with_password, open_client
 from .config import (
     clear_runtime_secrets,
     get_runtime_settings,
@@ -20,16 +20,18 @@ from .normalize import (
     normalize_interface,
     search_index,
 )
+from .session import clear_session, load_session, session_path
 from .url_parser import parse_yapi_url
 
 mcp = MCPServer(
     "yapi",
     instructions=(
         "Fetch YApi project API docs (JSON request/response) from a project URL "
-        "so the agent can implement client integrations. Configure credentials via "
-        "env (YAPI_BASE_URL / YAPI_TOKEN), config file (.yapi-mcp.json), "
-        "yapi_configure, or per-tool token/base_url. Prefer: configure → parse URL → "
-        "list/search interfaces → get interface detail → generate client code."
+        "so the agent can implement client integrations. Prefer durable project "
+        "open token (YAPI_TOKEN). Fallback: YAPI_EMAIL/YAPI_PASSWORD with auto "
+        "session refresh. Configure via env, .yapi-mcp.json, yapi_configure, or "
+        "yapi_login. Flow: configure → parse URL → list/search → get detail → "
+        "generate client code."
     ),
 )
 
@@ -44,13 +46,15 @@ def yapi_configure(
     token: str | None = None,
     uid: int | None = None,
     cookie: str | None = None,
+    email: str | None = None,
+    password: str | None = None,
     timeout: float | None = None,
     clear_secrets: bool = False,
 ) -> str:
     """Set runtime connection settings for this MCP session (overrides env/file).
 
-    Prefer env vars or `.yapi-mcp.json` for durable config. Use this when the user
-    pastes host/token in chat. Never echo the raw token back.
+    Prefer durable project open token in env / `.yapi-mcp.json`. Use email+password
+    for auto session refresh. Never echoes secrets.
     """
     if clear_secrets:
         clear_runtime_secrets()
@@ -63,6 +67,10 @@ def yapi_configure(
         kwargs["uid"] = uid
     if cookie is not None:
         kwargs["cookie"] = cookie
+    if email is not None:
+        kwargs["email"] = email
+    if password is not None:
+        kwargs["password"] = password
     if timeout is not None:
         kwargs["timeout"] = timeout
     if kwargs:
@@ -72,7 +80,10 @@ def yapi_configure(
         {
             "runtime": get_runtime_settings().public_dict(),
             "effective": effective.public_dict(),
-            "hint": "Secrets are stored in-memory for this MCP process only.",
+            "hint": (
+                "Prefer project open token for long-lived access. "
+                "Runtime secrets stay in-memory for this MCP process only."
+            ),
         }
     )
 
@@ -80,18 +91,117 @@ def yapi_configure(
 @mcp.tool()
 def yapi_get_config() -> str:
     """Show non-secret connection settings currently in effect."""
+    effective = load_settings()
+    session = load_session(effective.base_url)
     return _dumps(
         {
             "runtime": get_runtime_settings().public_dict(),
-            "effective": load_settings().public_dict(),
+            "effective": effective.public_dict(),
+            "session_file": str(session_path()),
+            "session": session.public_dict() if session else None,
             "sources": [
                 "tool args",
                 "yapi_configure runtime",
-                "env / .env (YAPI_BASE_URL, YAPI_TOKEN, YAPI_UID, YAPI_COOKIE)",
+                "env / .env (YAPI_BASE_URL, YAPI_TOKEN, YAPI_EMAIL, YAPI_PASSWORD, ...)",
+                "persisted session (~/.yapi-mcp/session.json)",
                 "config file (.yapi-mcp.json or YAPI_MCP_CONFIG)",
+            ],
+            "auth_priority": [
+                "1. project open token (YAPI_TOKEN non-JWT)",
+                "2. explicit Cookie / login JWT",
+                "3. persisted session file",
+                "4. YAPI_EMAIL + YAPI_PASSWORD auto-login",
             ],
         }
     )
+
+
+@mcp.tool()
+def yapi_login(
+    email: str | None = None,
+    password: str | None = None,
+    base_url: str | None = None,
+    clear_existing_session: bool = True,
+) -> str:
+    """Login with email/password, persist session cookies for later auto-use.
+
+    Set credentials once via env or this tool; later requests reuse
+    ~/.yapi-mcp/session.json and auto-refresh on 40011 when password is available.
+    """
+    try:
+        settings = load_settings(base_url=base_url, email=email, password=password)
+        if not settings.base_url:
+            raise YapiError("缺少 YAPI_BASE_URL / base_url")
+        if not settings.email or not settings.password:
+            raise YapiError("缺少邮箱或密码：传入参数或配置 YAPI_EMAIL / YAPI_PASSWORD")
+        if clear_existing_session:
+            clear_session()
+        if email or password or base_url:
+            update_runtime_settings(
+                **{
+                    k: v
+                    for k, v in {
+                        "base_url": base_url,
+                        "email": email,
+                        "password": password,
+                    }.items()
+                    if v is not None
+                }
+            )
+        session = login_with_password(
+            base_url=settings.base_url,
+            email=settings.email,
+            password=settings.password,
+            timeout=settings.timeout,
+        )
+        return _dumps(
+            {
+                "ok": True,
+                "session": session.public_dict(),
+                "session_file": str(session_path()),
+                "hint": "Session persisted. Prefer switching to project open token when possible.",
+            }
+        )
+    except YapiError as exc:
+        return _dumps({"error": str(exc), "errcode": exc.errcode})
+
+
+@mcp.tool()
+def yapi_fetch_project_token(
+    project_id: int | None = None,
+    url: str | None = None,
+    base_url: str | None = None,
+) -> str:
+    """Fetch durable project open token (needs login session or email/password).
+
+    Use this when the YApi UI has no visible「token 配置」tab. Returns token length
+    only in the tool output by default messaging — full token is included so the
+    agent can ask the user to save it as YAPI_TOKEN.
+    """
+    try:
+        with open_client(url=url, base_url=base_url) as (client, parts):
+            pid = project_id or (parts.project_id if parts else None)
+            if pid is None:
+                raise YapiError("缺少 project_id")
+            if client.auth_mode == "open":
+                raise YapiError(
+                    "当前已是项目 open token 模式，无需再拉取。"
+                    "若要换取 token，请改用登录会话（清空 YAPI_TOKEN 或使用 email/password）。"
+                )
+            token = client.get_project_token(int(pid))
+            return _dumps(
+                {
+                    "project_id": pid,
+                    "token": token,
+                    "token_len": len(token),
+                    "hint": (
+                        "Save as durable YAPI_TOKEN (project open token). "
+                        "Then restart MCP; email/password becomes optional."
+                    ),
+                }
+            )
+    except YapiError as exc:
+        return _dumps({"error": str(exc), "errcode": exc.errcode})
 
 
 @mcp.tool()

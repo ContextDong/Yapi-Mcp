@@ -7,12 +7,12 @@
     "url": "https://github.com/ContextDong/Yapi-Mcp",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "contextdong-yapi-mcp",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       },
@@ -26,8 +26,22 @@
         },
         {
           "name": "YAPI_TOKEN",
-          "description": "Login JWT or project open token",
-          "isRequired": true,
+          "description": "Preferred: durable project open token (not login JWT)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "YAPI_EMAIL",
+          "description": "Optional email for auto-login session refresh",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "YAPI_PASSWORD",
+          "description": "Optional password for auto-login session refresh",
+          "isRequired": false,
           "format": "string",
           "isSecret": true
         },

@@ -11,12 +11,10 @@ MCP server that fetches [YApi](https://github.com/YMFE/yapi) project API docs (J
 - Parse YApi page URLs → `base_url` / `project_id` / `interface_id`
 - List / search interfaces, export catalogs
 - Fetch normalized request & response JSON (JSON Schema / examples)
-- Auth: **login JWT** (Cookie `_yapi_token` + `_yapi_uid`) or **project open token**
-- **Dynamic credentials**: env, `.env`, `.yapi-mcp.json`, runtime `yapi_configure`, or per-tool args
+- **Durable auth**: prefer project open token; optional email/password with auto session refresh
+- Dynamic credentials via env, `.env`, `.yapi-mcp.json`, `yapi_configure`, `yapi_login`
 
-## Quick install (consumers)
-
-### Cursor / Claude Desktop MCP
+## Quick install
 
 ```json
 {
@@ -26,103 +24,54 @@ MCP server that fetches [YApi](https://github.com/YMFE/yapi) project API docs (J
       "args": ["--from", "contextdong-yapi-mcp", "yapi-mcp"],
       "env": {
         "YAPI_BASE_URL": "https://yapi.example.com",
-        "YAPI_TOKEN": "YOUR_LOGIN_JWT_OR_PROJECT_OPEN_TOKEN"
+        "YAPI_TOKEN": "YOUR_PROJECT_OPEN_TOKEN"
       }
     }
   }
 }
 ```
-
-From Git (before / without PyPI):
-
-```json
-{
-  "mcpServers": {
-    "yapi": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/ContextDong/Yapi-Mcp",
-        "yapi-mcp"
-      ],
-      "env": {
-        "YAPI_BASE_URL": "https://yapi.example.com",
-        "YAPI_TOKEN": "YOUR_TOKEN"
-      }
-    }
-  }
-}
-```
-
-Or pip:
 
 ```bash
 pip install contextdong-yapi-mcp
-# or: pip install git+https://github.com/ContextDong/Yapi-Mcp
 ```
 
-## Configure credentials (no secrets in repo)
+## Durable access (set once)
 
 Priority (high → low):
 
-1. Tool arguments (`token`, `base_url`)
-2. Runtime `yapi_configure` (in-memory for the MCP process)
-3. Environment / `.env` (`YAPI_BASE_URL`, `YAPI_TOKEN`, `YAPI_UID`, `YAPI_COOKIE`)
-4. Config file `.yapi-mcp.json` or path in `YAPI_MCP_CONFIG`
+1. **Project open token** (recommended) → `YAPI_TOKEN`
+2. Explicit Cookie / login JWT
+3. Persisted session at `~/.yapi-mcp/session.json`
+4. **Email + password** auto-login → `YAPI_EMAIL` / `YAPI_PASSWORD`
 
-Copy examples:
+### Project open token
+
+- Standard UI: Project → **Settings → token config**
+- If the tab is missing (customized YApi): call `yapi_fetch_project_token` while logged in, or `GET /api/project/token?project_id=<id>`
+
+### Email / password fallback
 
 ```bash
-cp .env.example .env
-cp .yapi-mcp.example.json .yapi-mcp.json
+YAPI_EMAIL=you@example.com
+YAPI_PASSWORD=your-password
 ```
 
-| Variable | Description |
-|----------|-------------|
-| `YAPI_BASE_URL` | YApi host, e.g. `https://yapi.example.com` |
-| `YAPI_TOKEN` | Login JWT **or** project open token |
-| `YAPI_UID` | Optional; login JWT usually auto-parses `uid` |
-| `YAPI_COOKIE` | Optional raw `Cookie` header override |
-| `YAPI_MCP_CONFIG` | Optional path to JSON config file |
+Sessions are cached and refreshed automatically on `errcode: 40011`.
 
-**Never commit** `.env`, `.yapi-mcp.json`, or real tokens.
+Login JWTs expire in ~7 days — do not rely on them alone.
 
 ## Tools
 
 | Tool | Purpose |
 |------|---------|
-| `yapi_configure` / `yapi_get_config` | Dynamic non-durable / inspect settings |
-| `yapi_parse_url` | Extract host + ids from a page URL |
+| `yapi_configure` / `yapi_get_config` | Runtime / inspect non-secret config |
+| `yapi_login` | Login and persist session |
+| `yapi_fetch_project_token` | Fetch durable open token via session |
+| `yapi_parse_url` | Parse host + ids |
 | `yapi_get_project` | Project metadata |
-| `yapi_list_interfaces` | Searchable interface index |
-| `yapi_get_interface` | Full JSON req/res for codegen |
-| `yapi_export_catalog` | Catalog (+ optional details) |
-
-## Agent usage
-
-Paste a project URL in chat:
-
-```text
-Integrate APIs from https://yapi.example.com/project/123/interface/api/
-```
-
-The agent should configure credentials (if needed), list interfaces, pull details, then implement the client against your codebase conventions.
-
-Project skill (optional): `.cursor/skills/yapi-api-client/SKILL.md`
-
-## Local development
-
-```bash
-python -m pip install -e ".[dev]"
-python -m pytest
-python -m yapi_mcp.server
-```
-
-## MCP Registry
-
-Official registry name: `io.github.ContextDong/yapi-mcp`  
-Package: PyPI `contextdong-yapi-mcp` (stdio via `uvx` / `yapi-mcp`)  
-Note: the shorter name `yapi-mcp` is already taken on PyPI by another project.
+| `yapi_list_interfaces` | Searchable index |
+| `yapi_get_interface` | Full JSON req/res |
+| `yapi_export_catalog` | Catalog export |
 
 ## License
 

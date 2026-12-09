@@ -5,7 +5,7 @@
       "args": ["--from", "contextdong-yapi-mcp", "yapi-mcp"],
       "env": {
         "YAPI_BASE_URL": "https://yapi.example.com",
-        "YAPI_TOKEN": "YOUR_LOGIN_JWT_OR_PROJECT_OPEN_TOKEN"
+        "YAPI_TOKEN": "YOUR_PROJECT_OPEN_TOKEN"
       }
     }
   }

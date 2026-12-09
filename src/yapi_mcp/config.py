@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from .session import load_session
+
 
 CONFIG_ENV = "YAPI_MCP_CONFIG"
 CONFIG_FILENAMES = (".yapi-mcp.json", "yapi-mcp.config.json")
@@ -21,6 +23,8 @@ class YapiSettings:
     token: str | None = None
     uid: int | None = None
     cookie: str | None = None
+    email: str | None = None
+    password: str | None = None
     timeout: float = 30.0
 
     def merged(self, override: YapiSettings | None = None) -> YapiSettings:
@@ -36,14 +40,34 @@ class YapiSettings:
         return YapiSettings(**data)
 
     def public_dict(self) -> dict[str, Any]:
-        """Safe view for tools/logs (never includes token/cookie)."""
+        """Safe view for tools/logs (never includes secrets)."""
+        session = load_session(self.base_url)
         return {
             "base_url": self.base_url,
             "uid": self.uid,
             "timeout": self.timeout,
             "has_token": bool(self.token),
             "has_cookie": bool(self.cookie),
+            "has_email": bool(self.email),
+            "has_password": bool(self.password),
+            "has_session": bool(session),
+            "auth_hint": _auth_hint(self, session is not None),
         }
+
+
+def _auth_hint(settings: YapiSettings, has_session: bool) -> str:
+    token = settings.token or ""
+    if token and token.count(".") != 2:
+        return "project_open_token"
+    if token.count(".") == 2:
+        return "login_jwt"
+    if settings.cookie:
+        return "cookie_header"
+    if has_session:
+        return "persisted_session"
+    if settings.email and settings.password:
+        return "email_password"
+    return "missing"
 
 
 _runtime = YapiSettings()
@@ -65,7 +89,7 @@ def update_runtime_settings(**kwargs: Any) -> YapiSettings:
             data[key] = int(value)
         elif key == "timeout" and value is not None:
             data[key] = float(value)
-        elif key in ("base_url", "token", "cookie"):
+        elif key in ("base_url", "token", "cookie", "email", "password"):
             text = str(value).strip()
             data[key] = text or None
         else:
@@ -81,6 +105,8 @@ def clear_runtime_secrets() -> YapiSettings:
         token=None,
         uid=None,
         cookie=None,
+        email=_runtime.email,
+        password=None,
         timeout=_runtime.timeout,
     )
     return get_runtime_settings()
@@ -111,13 +137,14 @@ def _load_dotenv(path: Path) -> dict[str, str]:
 
 def _from_mapping(data: dict[str, Any]) -> YapiSettings:
     known = {f.name for f in fields(YapiSettings)}
-    kwargs: dict[str, Any] = {}
     aliases = {
         "YAPI_BASE_URL": "base_url",
         "baseUrl": "base_url",
         "YAPI_TOKEN": "token",
         "YAPI_UID": "uid",
         "YAPI_COOKIE": "cookie",
+        "YAPI_EMAIL": "email",
+        "YAPI_PASSWORD": "password",
         "YAPI_TIMEOUT": "timeout",
     }
     normalized: dict[str, Any] = {}
@@ -125,6 +152,7 @@ def _from_mapping(data: dict[str, Any]) -> YapiSettings:
         target = aliases.get(key, key)
         if target in known:
             normalized[target] = value
+    kwargs: dict[str, Any] = {}
     for key, value in normalized.items():
         if value is None or value == "":
             continue
@@ -167,6 +195,8 @@ def load_env_settings() -> YapiSettings:
         "token": os.environ.get("YAPI_TOKEN") or dotenv.get("YAPI_TOKEN"),
         "uid": os.environ.get("YAPI_UID") or dotenv.get("YAPI_UID"),
         "cookie": os.environ.get("YAPI_COOKIE") or dotenv.get("YAPI_COOKIE"),
+        "email": os.environ.get("YAPI_EMAIL") or dotenv.get("YAPI_EMAIL"),
+        "password": os.environ.get("YAPI_PASSWORD") or dotenv.get("YAPI_PASSWORD"),
         "timeout": os.environ.get("YAPI_TIMEOUT") or dotenv.get("YAPI_TIMEOUT") or 30.0,
     }
     return _from_mapping(merged)
@@ -178,6 +208,8 @@ def load_settings(
     token: str | None = None,
     uid: int | None = None,
     cookie: str | None = None,
+    email: str | None = None,
+    password: str | None = None,
 ) -> YapiSettings:
     """Resolve settings with precedence:
 
@@ -191,5 +223,7 @@ def load_settings(
         token=token,
         uid=uid,
         cookie=cookie,
+        email=email,
+        password=password,
     )
     return file_cfg.merged(env_cfg).merged(runtime_cfg).merged(call_cfg)

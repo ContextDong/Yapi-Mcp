@@ -11,8 +11,8 @@
 - 解析 YApi 页面 URL → `base_url` / `project_id` / `interface_id`
 - 列出 / 搜索接口，导出目录
 - 拉取归一化后的请求与响应 JSON（JSON Schema / 示例）
-- 鉴权：登录 JWT（Cookie `_yapi_token` + `_yapi_uid`）或项目 open token
-- **动态凭证**：环境变量、`.env`、`.yapi-mcp.json`、运行时 `yapi_configure`、或工具参数
+- **长期访问**：优先项目 open token；备选邮箱密码一次配置后自动登录并缓存会话
+- **动态凭证**：环境变量、`.env`、`.yapi-mcp.json`、运行时 `yapi_configure` / `yapi_login`
 
 ## 快速接入
 
@@ -26,14 +26,14 @@
       "args": ["--from", "contextdong-yapi-mcp", "yapi-mcp"],
       "env": {
         "YAPI_BASE_URL": "https://yapi.example.com",
-        "YAPI_TOKEN": "YOUR_LOGIN_JWT_OR_PROJECT_OPEN_TOKEN"
+        "YAPI_TOKEN": "YOUR_PROJECT_OPEN_TOKEN"
       }
     }
   }
 }
 ```
 
-从 Git 安装（不经 PyPI）：
+从 Git 安装：
 
 ```json
 {
@@ -47,68 +47,84 @@
       ],
       "env": {
         "YAPI_BASE_URL": "https://yapi.example.com",
-        "YAPI_TOKEN": "YOUR_TOKEN"
+        "YAPI_TOKEN": "YOUR_PROJECT_OPEN_TOKEN"
       }
     }
   }
 }
 ```
 
-或使用 pip：
+或：
 
 ```bash
 pip install contextdong-yapi-mcp
 # 或: pip install git+https://github.com/ContextDong/Yapi-Mcp
 ```
 
+## 一次配置、长期访问
+
+鉴权优先级（高 → 低）：
+
+1. **项目 open token**（推荐，长期有效）→ `YAPI_TOKEN`
+2. 显式 Cookie / 登录 JWT
+3. 本地会话缓存 `~/.yapi-mcp/session.json`
+4. **邮箱 + 密码**自动登录并续期 → `YAPI_EMAIL` / `YAPI_PASSWORD`
+
+### 推荐：项目 open token
+
+1. 标准 YApi：项目页 → **设置 → token 配置** → 复制  
+2. 若设置页没有「token 配置」（部分定制版）：先登录，再调用工具 `yapi_fetch_project_token`，或请求  
+   `GET /api/project/token?project_id=<id>`  
+3. 写入环境变量后**重启 MCP / Cursor**
+
+### 备选：邮箱密码（自动续期）
+
+```bash
+YAPI_BASE_URL=https://yapi.example.com
+YAPI_EMAIL=you@example.com
+YAPI_PASSWORD=your-password
+```
+
+也可调用 `yapi_login`。会话写入 `%USERPROFILE%\.yapi-mcp\session.json`；遇到 `errcode: 40011` 会自动重登一次。
+
+> 登录 JWT / Cookie 约 7 天过期，不适合作为唯一长期凭证。
+
 ## 配置凭证（仓库内不存放密钥）
 
-优先级从高到低：
-
-1. 工具参数（`token`、`base_url`）
-2. 运行时 `yapi_configure`（仅当前 MCP 进程内存）
-3. 环境变量 / `.env`（`YAPI_BASE_URL`、`YAPI_TOKEN`、`YAPI_UID`、`YAPI_COOKIE`）
-4. 配置文件 `.yapi-mcp.json`，或 `YAPI_MCP_CONFIG` 指向的路径
-
-示例：
+| 变量 | 说明 |
+|------|------|
+| `YAPI_BASE_URL` | YApi 主机 |
+| `YAPI_TOKEN` | **优先**：项目 open token；也可是登录 JWT |
+| `YAPI_EMAIL` / `YAPI_PASSWORD` | 备选自动登录 |
+| `YAPI_UID` | 可选；登录 JWT 一般会自动解析 |
+| `YAPI_COOKIE` | 可选；原始 Cookie 头 |
+| `YAPI_SESSION_FILE` | 可选；会话缓存路径 |
 
 ```bash
 cp .env.example .env
 cp .yapi-mcp.example.json .yapi-mcp.json
 ```
 
-| 变量 | 说明 |
-|------|------|
-| `YAPI_BASE_URL` | YApi 主机，如 `https://yapi.example.com` |
-| `YAPI_TOKEN` | 登录 JWT **或** 项目 open token |
-| `YAPI_UID` | 可选；登录 JWT 一般会自动解析 `uid` |
-| `YAPI_COOKIE` | 可选；原始 Cookie 头覆盖 |
-| `YAPI_MCP_CONFIG` | 可选；JSON 配置文件路径 |
-
-**切勿提交** `.env`、`.yapi-mcp.json` 或真实 token。
+**切勿提交** `.env`、`.yapi-mcp.json`、真实 token / 密码。
 
 ## 工具列表
 
 | 工具 | 用途 |
 |------|------|
 | `yapi_configure` / `yapi_get_config` | 动态配置 / 查看非敏感配置 |
-| `yapi_parse_url` | 从页面 URL 解析主机与 id |
+| `yapi_login` | 邮箱密码登录并持久化会话 |
+| `yapi_fetch_project_token` | 登录态下拉取项目 open token（UI 无入口时） |
+| `yapi_parse_url` | 解析 URL |
 | `yapi_get_project` | 项目元信息 |
-| `yapi_list_interfaces` | 可搜索的接口索引 |
-| `yapi_get_interface` | 单个接口完整 JSON 定义（便于写客户端） |
-| `yapi_export_catalog` | 导出目录（可选详情） |
+| `yapi_list_interfaces` | 接口索引 |
+| `yapi_get_interface` | 单接口完整 JSON 定义 |
+| `yapi_export_catalog` | 导出目录 |
 
 ## Agent 用法
-
-在对话中粘贴项目地址：
 
 ```text
 根据 https://yapi.example.com/project/123/interface/api/ 对接登录相关接口
 ```
-
-Agent 应先配置凭证（如需要），再列表 / 拉详情，最后按目标工程现有风格实现客户端。
-
-可选 Skill：`.cursor/skills/yapi-api-client/SKILL.md`
 
 ## 本地开发
 
@@ -121,8 +137,8 @@ python -m yapi_mcp.server
 ## MCP Registry
 
 - 官方名：`io.github.ContextDong/yapi-mcp`
-- PyPI 包：`contextdong-yapi-mcp`（`uvx` / 命令 `yapi-mcp`）
-- 说明：短名 `yapi-mcp` 在 PyPI 上已被其他项目占用
+- PyPI：`contextdong-yapi-mcp`
+- 短名 `yapi-mcp` 在 PyPI 已被占用
 
 ## License
 

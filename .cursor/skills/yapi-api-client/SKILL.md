@@ -17,13 +17,13 @@ User pastes a YApi project URL in chat. Agent fetches the project's API docs
 ## Prerequisites
 
 1. MCP server `yapi` / `yapi-mcp` is configured.
-2. Credentials via **dynamic config** (do not hardcode secrets in repo):
-   - env `YAPI_TOKEN` (+ optional `YAPI_BASE_URL`), or
-   - `.yapi-mcp.json`, or
-   - `yapi_configure` / per-tool `token` when the user pastes credentials in chat.
-3. Auth may be login JWT (cookies) or project open token.
+2. Credentials via **dynamic config** (do not hardcode secrets in repo), priority:
+   - **Project open token** in `YAPI_TOKEN` (durable; preferred)
+   - `YAPI_EMAIL` + `YAPI_PASSWORD` (auto-login + session cache / 40011 refresh)
+   - `.yapi-mcp.json` / `yapi_configure` / `yapi_login`
+3. If the YApi UI has no「token 配置」tab, use `yapi_fetch_project_token` while logged in.
 
-If tools return 登录 / missing token errors, ask the user for a fresh token and call `yapi_configure`.
+If tools return 登录 / missing token errors: prefer asking for project open token; else email/password + `yapi_login`.
 
 ## Workflow
 

@@ -1,4 +1,4 @@
-"""Thin YApi HTTP client (project open-token or login JWT session)."""
+"""Thin YApi HTTP client (project open-token, session cookie, or email login)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from .config import YapiSettings, load_settings
+from .session import SessionData, clear_session, load_session, save_session
 from .url_parser import YapiUrlParts, parse_yapi_url
 
 
@@ -47,41 +48,123 @@ def detect_auth_mode(token: str) -> tuple[str, int | None]:
     return "open", None
 
 
+def login_with_password(
+    *,
+    base_url: str,
+    email: str,
+    password: str,
+    timeout: float = 30.0,
+) -> SessionData:
+    """POST /api/user/login and persist `_yapi_token` + `_yapi_uid`."""
+    url = base_url.rstrip("/")
+    with httpx.Client(base_url=url, timeout=timeout, headers={"Accept": "application/json"}) as http:
+        response = http.post(
+            "/api/user/login",
+            json={"email": email, "password": password},
+        )
+        response.raise_for_status()
+        body = response.json()
+        if isinstance(body, dict) and body.get("errcode") not in (None, 0):
+            raise YapiError(
+                str(body.get("errmsg") or f"YApi login error {body.get('errcode')}"),
+                errcode=body.get("errcode"),
+                payload=body,
+            )
+
+        token = response.cookies.get("_yapi_token")
+        uid_raw = response.cookies.get("_yapi_uid")
+        data = body.get("data") if isinstance(body, dict) else None
+        if not token and isinstance(data, dict):
+            # Some deployments return token fields in body instead of Set-Cookie.
+            token = data.get("token") or data.get("_yapi_token")
+        if uid_raw is None and isinstance(data, dict):
+            uid_raw = data.get("uid") or data.get("_id")
+        if not token or uid_raw is None:
+            raise YapiError(
+                "登录成功但未拿到 _yapi_token/_yapi_uid，请检查 YApi 登录响应"
+            )
+        return save_session(base_url=url, yapi_token=str(token), yapi_uid=int(uid_raw))
+
+
 class YapiClient:
-    def __init__(self, settings: YapiSettings) -> None:
+    def __init__(self, settings: YapiSettings, *, allow_login: bool = True) -> None:
         if not settings.base_url:
             raise YapiError(
                 "缺少 YApi 地址：请传入 url / base_url，或配置 YAPI_BASE_URL / yapi_configure"
             )
-        if not settings.token and not settings.cookie:
-            raise YapiError(
-                "缺少凭证：配置 YAPI_TOKEN（登录 JWT 或项目 open token），"
-                "或通过 yapi_configure / 工具参数 token 传入"
-            )
 
+        self.settings = settings
         self.base_url = settings.base_url.rstrip("/")
+        self.timeout = settings.timeout
+        self.allow_login = allow_login
         self.token = settings.token or ""
-        self.auth_mode, detected_uid = (
-            detect_auth_mode(self.token) if self.token else ("open", None)
-        )
-        self.uid = settings.uid if settings.uid is not None else detected_uid
-
-        headers = {"Accept": "application/json"}
-        cookies: dict[str, str] = {}
-
-        if settings.cookie:
-            headers["Cookie"] = settings.cookie
-        elif self.auth_mode == "session" and self.token:
-            cookies["_yapi_token"] = self.token
-            if self.uid is not None:
-                cookies["_yapi_uid"] = str(self.uid)
-
+        self.auth_mode = "open"
+        self.uid: int | None = settings.uid
         self._http = httpx.Client(
             base_url=self.base_url,
-            timeout=settings.timeout,
-            headers=headers,
-            cookies=cookies or None,
+            timeout=self.timeout,
+            headers={"Accept": "application/json"},
         )
+        self._configure_auth(initial=True)
+
+    def _configure_auth(self, *, initial: bool = False, force_login: bool = False) -> None:
+        """Apply auth by priority: open token > cookie > session file > email/password."""
+        settings = self.settings
+
+        # 1) Explicit raw Cookie header
+        if settings.cookie and not force_login:
+            self.auth_mode = "session"
+            self._http.cookies.clear()
+            self._http.headers["Cookie"] = settings.cookie
+            self.token = ""
+            return
+
+        # 2) Project open token or login JWT in YAPI_TOKEN
+        if self.token and not force_login:
+            mode, detected_uid = detect_auth_mode(self.token)
+            self.auth_mode = mode
+            self.uid = settings.uid if settings.uid is not None else detected_uid
+            self._http.cookies.clear()
+            self._http.headers.pop("Cookie", None)
+            if mode == "session":
+                self._http.cookies.set("_yapi_token", self.token)
+                if self.uid is not None:
+                    self._http.cookies.set("_yapi_uid", str(self.uid))
+            return
+
+        # 3) Persisted session
+        if not force_login:
+            session = load_session(self.base_url)
+            if session:
+                self._apply_session(session)
+                return
+
+        # 4) Email / password login
+        if self.allow_login and settings.email and settings.password:
+            session = login_with_password(
+                base_url=self.base_url,
+                email=settings.email,
+                password=settings.password,
+                timeout=self.timeout,
+            )
+            self._apply_session(session)
+            return
+
+        if initial:
+            raise YapiError(
+                "缺少凭证：优先配置项目 open token（YAPI_TOKEN）；"
+                "或配置 YAPI_EMAIL/YAPI_PASSWORD 以自动登录；"
+                "也可传入登录 JWT / Cookie"
+            )
+
+    def _apply_session(self, session: SessionData) -> None:
+        self.auth_mode = "session"
+        self.token = ""
+        self.uid = session.yapi_uid
+        self._http.cookies.clear()
+        self._http.headers.pop("Cookie", None)
+        self._http.cookies.set("_yapi_token", session.yapi_token)
+        self._http.cookies.set("_yapi_uid", str(session.yapi_uid))
 
     def close(self) -> None:
         self._http.close()
@@ -92,22 +175,58 @@ class YapiClient:
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        _retried: bool = False,
+    ) -> Any:
         query: dict[str, Any] = {}
         if self.auth_mode == "open" and self.token:
             query["token"] = self.token
         if params:
             query.update({k: v for k, v in params.items() if v is not None})
-        response = self._http.get(path, params=query or None)
+
+        response = self._http.request(
+            method,
+            path,
+            params=query or None,
+            json=json_body,
+        )
         response.raise_for_status()
         body = response.json()
         if isinstance(body, dict) and body.get("errcode") not in (None, 0):
+            errcode = body.get("errcode")
+            # Login session expired / not logged in → refresh once.
+            if (
+                errcode == 40011
+                and not _retried
+                and self.allow_login
+                and self.auth_mode == "session"
+                and self.settings.email
+                and self.settings.password
+            ):
+                clear_session()
+                self._configure_auth(force_login=True)
+                return self._request(
+                    method,
+                    path,
+                    params=params,
+                    json_body=json_body,
+                    _retried=True,
+                )
             raise YapiError(
-                str(body.get("errmsg") or f"YApi error {body.get('errcode')}"),
-                errcode=body.get("errcode"),
+                str(body.get("errmsg") or f"YApi error {errcode}"),
+                errcode=errcode,
                 payload=body,
             )
         return body.get("data") if isinstance(body, dict) and "data" in body else body
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return self._request("GET", path, params=params)
 
     def get_project(self, project_id: int | None = None) -> Any:
         params: dict[str, Any] = {}
@@ -142,6 +261,17 @@ class YapiClient:
     def get_cat_menu(self, project_id: int) -> Any:
         return self._get("/api/interface/getCatMenu", {"project_id": project_id})
 
+    def get_project_token(self, project_id: int) -> str:
+        """Fetch durable project open token (requires login session)."""
+        data = self._get("/api/project/token", {"project_id": project_id})
+        if isinstance(data, str) and data:
+            return data
+        if isinstance(data, dict):
+            token = data.get("token") or data.get("data")
+            if isinstance(token, str) and token:
+                return token
+        raise YapiError("未能解析项目 open token")
+
 
 def resolve_connection(
     *,
@@ -149,6 +279,8 @@ def resolve_connection(
     base_url: str | None = None,
     token: str | None = None,
     uid: int | None = None,
+    email: str | None = None,
+    password: str | None = None,
 ) -> tuple[YapiSettings, YapiUrlParts | None]:
     parts: YapiUrlParts | None = None
     url_base: str | None = None
@@ -160,6 +292,8 @@ def resolve_connection(
         base_url=url_base or base_url,
         token=token,
         uid=uid,
+        email=email,
+        password=password,
     )
     if not settings.base_url and url_base:
         settings.base_url = url_base
@@ -176,9 +310,16 @@ class ClientSession:
         base_url: str | None = None,
         token: str | None = None,
         uid: int | None = None,
+        email: str | None = None,
+        password: str | None = None,
     ) -> None:
         settings, parts = resolve_connection(
-            url=url, base_url=base_url, token=token, uid=uid
+            url=url,
+            base_url=base_url,
+            token=token,
+            uid=uid,
+            email=email,
+            password=password,
         )
         self.client = YapiClient(settings)
         self.parts = parts
@@ -196,5 +337,14 @@ def open_client(
     base_url: str | None = None,
     token: str | None = None,
     uid: int | None = None,
+    email: str | None = None,
+    password: str | None = None,
 ) -> ClientSession:
-    return ClientSession(url=url, base_url=base_url, token=token, uid=uid)
+    return ClientSession(
+        url=url,
+        base_url=base_url,
+        token=token,
+        uid=uid,
+        email=email,
+        password=password,
+    )
