@@ -60,7 +60,7 @@ Priority (high → low):
 }
 ```
 
-Switching projects is just a different URL / `project_id` — no env edits, no MCP restart. Unlisted projects fall back to the generic token / session.
+Switching projects is just a different URL / `project_id` — no env edits, no MCP restart. Unlisted projects fall back to the generic token / session. With a login session, call `yapi_sync_project_tokens` to enumerate all accessible projects and refresh the pool in one shot.
 
 ### Project open token
 
@@ -85,6 +85,7 @@ Login JWTs expire in ~7 days — do not rely on them alone.
 | `yapi_configure` / `yapi_get_config` | Runtime / inspect non-secret config |
 | `yapi_login` | Login and persist session |
 | `yapi_fetch_project_token` | Fetch durable open token via session |
+| `yapi_sync_project_tokens` | Enumerate projects via session and batch-refresh the token pool |
 | `yapi_parse_url` | Parse host + ids |
 | `yapi_get_project` | Project metadata |
 | `yapi_list_interfaces` | Searchable index |

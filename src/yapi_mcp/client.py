@@ -272,6 +272,23 @@ class YapiClient:
                 return token
         raise YapiError("未能解析项目 open token")
 
+    def list_groups(self) -> list[dict[str, Any]]:
+        """List groups visible to the current login (requires login session)."""
+        data = self._get("/api/group/list")
+        return data if isinstance(data, list) else []
+
+    def list_projects(self, group_id: int, *, limit: int = 500) -> list[dict[str, Any]]:
+        """List projects under a group (requires login session)."""
+        data = self._get(
+            "/api/project/list",
+            {"group_id": group_id, "page": 1, "limit": limit},
+        )
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return data.get("list") or []
+        return []
+
 
 def resolve_connection(
     *,

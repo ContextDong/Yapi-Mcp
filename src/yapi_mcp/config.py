@@ -203,6 +203,48 @@ def load_file_settings() -> YapiSettings:
     return _from_mapping(raw)
 
 
+def config_file_path() -> Path | None:
+    """Writable config path for pool write-back: YAPI_MCP_CONFIG (may not exist
+    yet) or an existing cwd config file; None when nothing is addressable."""
+    explicit = os.environ.get(CONFIG_ENV)
+    if explicit:
+        return Path(explicit).expanduser()
+    cwd = Path.cwd()
+    for name in CONFIG_FILENAMES:
+        candidate = cwd / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def merge_token_pool(path: Path, fetched: dict[str, str]) -> dict[str, int]:
+    """Merge fetched project tokens into the config file's tokens map.
+
+    Add/update only — existing entries not present in `fetched` are kept.
+    Atomic replace via temp file. Values are never returned to callers of
+    the MCP tool; the summary counts are safe to print.
+    """
+    if path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config file must be a JSON object: {path}")
+    existing = data.get("tokens") or {}
+    if not isinstance(existing, dict):
+        raise ValueError(f'"tokens" must be a JSON object in config file: {path}')
+    merged = {str(k): str(v) for k, v in existing.items() if str(v).strip()}
+    added = sum(1 for k in fetched if k not in merged)
+    merged.update({str(k): str(v) for k, v in fetched.items() if str(v).strip()})
+    data["tokens"] = merged
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    tmp.replace(path)
+    return {"pool_size": len(merged), "updated": len(fetched), "added": added}
+
+
 def load_env_settings() -> YapiSettings:
     dotenv = _load_dotenv(Path.cwd() / ".env")
     merged = {

@@ -123,6 +123,8 @@ cp .yapi-mcp.example.json .yapi-mcp.json
 
 配置后切项目只需换 URL / `project_id` 参数，无需改 env 或重启 MCP。未命中的项目回落到通用 token / 会话。
 
+登录态下可调用工具 `yapi_sync_project_tokens` 一键枚举账号可见的项目并批量刷新池，无需手工逐个收集。
+
 **切勿提交** `.env`、`.yapi-mcp.json`、真实 token / 密码。
 
 ## 工具列表
@@ -132,6 +134,7 @@ cp .yapi-mcp.example.json .yapi-mcp.json
 | `yapi_configure` / `yapi_get_config` | 动态配置 / 查看非敏感配置 |
 | `yapi_login` | 邮箱密码登录并持久化会话 |
 | `yapi_fetch_project_token` | 登录态下拉取项目 open token（UI 无入口时） |
+| `yapi_sync_project_tokens` | 登录态下枚举全部项目并批量刷新 token 池（写回配置文件） |
 | `yapi_parse_url` | 解析 URL |
 | `yapi_get_project` | 项目元信息 |
 | `yapi_list_interfaces` | 接口索引 |
