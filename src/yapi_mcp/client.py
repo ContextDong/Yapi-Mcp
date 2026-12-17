@@ -297,6 +297,16 @@ def resolve_connection(
     )
     if not settings.base_url and url_base:
         settings.base_url = url_base
+    # Per-project token pool beats the generic token; an explicit token= call arg wins over both.
+    if (
+        token is None
+        and parts is not None
+        and parts.project_id is not None
+        and settings.tokens
+    ):
+        pooled = settings.tokens.get(str(parts.project_id))
+        if pooled:
+            settings.token = pooled
     return settings, parts
 
 

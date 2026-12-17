@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,8 @@ class YapiSettings:
     email: str | None = None
     password: str | None = None
     timeout: float = 30.0
+    # Per-project open tokens: {project_id -> token}; resolved in resolve_connection.
+    tokens: dict[str, str] = field(default_factory=dict)
 
     def merged(self, override: YapiSettings | None = None) -> YapiSettings:
         if override is None:
@@ -33,6 +35,8 @@ class YapiSettings:
         data = asdict(self)
         for key, value in asdict(override).items():
             if value is None:
+                continue
+            if key == "tokens" and not value:
                 continue
             if key == "timeout" and value == 30.0 and self.timeout != 30.0:
                 continue
@@ -51,6 +55,8 @@ class YapiSettings:
             "has_email": bool(self.email),
             "has_password": bool(self.password),
             "has_session": bool(session),
+            "token_pool_size": len(self.tokens),
+            "token_pool_project_ids": sorted(self.tokens),
             "auth_hint": _auth_hint(self, session is not None),
         }
 
@@ -108,6 +114,7 @@ def clear_runtime_secrets() -> YapiSettings:
         email=_runtime.email,
         password=None,
         timeout=_runtime.timeout,
+        tokens={},
     )
     return get_runtime_settings()
 
@@ -160,6 +167,14 @@ def _from_mapping(data: dict[str, Any]) -> YapiSettings:
             kwargs[key] = int(value)
         elif key == "timeout":
             kwargs[key] = float(value)
+        elif key == "tokens":
+            if not isinstance(value, dict):
+                raise ValueError("tokens must be a JSON object mapping project_id to token")
+            kwargs[key] = {
+                str(pid).strip(): str(tok).strip()
+                for pid, tok in value.items()
+                if str(pid).strip() and str(tok).strip()
+            }
         else:
             kwargs[key] = str(value).strip()
     return YapiSettings(**kwargs)

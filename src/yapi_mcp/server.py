@@ -107,10 +107,12 @@ def yapi_get_config() -> str:
                 "config file (.yapi-mcp.json or YAPI_MCP_CONFIG)",
             ],
             "auth_priority": [
-                "1. project open token (YAPI_TOKEN non-JWT)",
-                "2. explicit Cookie / login JWT",
-                "3. persisted session file",
-                "4. YAPI_EMAIL + YAPI_PASSWORD auto-login",
+                "1. explicit token= tool arg",
+                "2. token pool: .yapi-mcp.json tokens[project_id]",
+                "3. project open token (YAPI_TOKEN non-JWT)",
+                "4. explicit Cookie / login JWT",
+                "5. persisted session file",
+                "6. YAPI_EMAIL + YAPI_PASSWORD auto-login",
             ],
         }
     )

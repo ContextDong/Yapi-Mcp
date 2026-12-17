@@ -65,10 +65,12 @@ pip install contextdong-yapi-mcp
 
 鉴权优先级（高 → 低）：
 
-1. **项目 open token**（推荐，长期有效）→ `YAPI_TOKEN`
-2. 显式 Cookie / 登录 JWT
-3. 本地会话缓存 `~/.yapi-mcp/session.json`
-4. **邮箱 + 密码**自动登录并续期 → `YAPI_EMAIL` / `YAPI_PASSWORD`
+1. 调用时显式传 `token=` 参数
+2. **token 池**：`.yapi-mcp.json` 的 `tokens[project_id]`
+3. **项目 open token**（推荐，长期有效）→ `YAPI_TOKEN`
+4. 显式 Cookie / 登录 JWT
+5. 本地会话缓存 `~/.yapi-mcp/session.json`
+6. **邮箱 + 密码**自动登录并续期 → `YAPI_EMAIL` / `YAPI_PASSWORD`
 
 ### 推荐：项目 open token
 
@@ -104,6 +106,22 @@ YAPI_PASSWORD=your-password
 cp .env.example .env
 cp .yapi-mcp.example.json .yapi-mcp.json
 ```
+
+### 多项目 token 池（免切换配置）
+
+`.yapi-mcp.json` 支持 `tokens` 映射，按 `project_id` 自动选择对应项目的 open token：
+
+```json
+{
+  "base_url": "https://yapi.example.com",
+  "tokens": {
+    "1234": "PROJECT_1234_OPEN_TOKEN",
+    "5678": "PROJECT_5678_OPEN_TOKEN"
+  }
+}
+```
+
+配置后切项目只需换 URL / `project_id` 参数，无需改 env 或重启 MCP。未命中的项目回落到通用 token / 会话。
 
 **切勿提交** `.env`、`.yapi-mcp.json`、真实 token / 密码。
 
