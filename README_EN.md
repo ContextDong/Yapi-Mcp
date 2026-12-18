@@ -39,10 +39,28 @@ pip install contextdong-yapi-mcp
 
 Priority (high → low):
 
-1. **Project open token** (recommended) → `YAPI_TOKEN`
-2. Explicit Cookie / login JWT
-3. Persisted session at `~/.yapi-mcp/session.json`
-4. **Email + password** auto-login → `YAPI_EMAIL` / `YAPI_PASSWORD`
+1. Explicit `token=` tool arg
+2. **Token pool**: `tokens[project_id]` in `.yapi-mcp.json`
+3. **Project open token** (recommended) → `YAPI_TOKEN`
+4. Explicit Cookie / login JWT
+5. Persisted session at `~/.yapi-mcp/session.json`
+6. **Email + password** auto-login → `YAPI_EMAIL` / `YAPI_PASSWORD`
+
+### Multi-project token pool
+
+`.yapi-mcp.json` accepts a `tokens` map keyed by `project_id`; each call picks the matching open token automatically:
+
+```json
+{
+  "base_url": "https://yapi.example.com",
+  "tokens": {
+    "1234": "PROJECT_1234_OPEN_TOKEN",
+    "5678": "PROJECT_5678_OPEN_TOKEN"
+  }
+}
+```
+
+Switching projects is just a different URL / `project_id` — no env edits, no MCP restart. Unlisted projects fall back to the generic token / session. With a login session, call `yapi_sync_project_tokens` to enumerate all accessible projects and refresh the pool in one shot.
 
 ### Project open token
 
@@ -67,6 +85,7 @@ Login JWTs expire in ~7 days — do not rely on them alone.
 | `yapi_configure` / `yapi_get_config` | Runtime / inspect non-secret config |
 | `yapi_login` | Login and persist session |
 | `yapi_fetch_project_token` | Fetch durable open token via session |
+| `yapi_sync_project_tokens` | Enumerate projects via session and batch-refresh the token pool |
 | `yapi_parse_url` | Parse host + ids |
 | `yapi_get_project` | Project metadata |
 | `yapi_list_interfaces` | Searchable index |

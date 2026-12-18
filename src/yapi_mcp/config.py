@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,8 @@ class YapiSettings:
     email: str | None = None
     password: str | None = None
     timeout: float = 30.0
+    # Per-project open tokens: {project_id -> token}; resolved in resolve_connection.
+    tokens: dict[str, str] = field(default_factory=dict)
 
     def merged(self, override: YapiSettings | None = None) -> YapiSettings:
         if override is None:
@@ -33,6 +35,8 @@ class YapiSettings:
         data = asdict(self)
         for key, value in asdict(override).items():
             if value is None:
+                continue
+            if key == "tokens" and not value:
                 continue
             if key == "timeout" and value == 30.0 and self.timeout != 30.0:
                 continue
@@ -51,6 +55,8 @@ class YapiSettings:
             "has_email": bool(self.email),
             "has_password": bool(self.password),
             "has_session": bool(session),
+            "token_pool_size": len(self.tokens),
+            "token_pool_project_ids": sorted(self.tokens),
             "auth_hint": _auth_hint(self, session is not None),
         }
 
@@ -108,6 +114,7 @@ def clear_runtime_secrets() -> YapiSettings:
         email=_runtime.email,
         password=None,
         timeout=_runtime.timeout,
+        tokens={},
     )
     return get_runtime_settings()
 
@@ -160,6 +167,14 @@ def _from_mapping(data: dict[str, Any]) -> YapiSettings:
             kwargs[key] = int(value)
         elif key == "timeout":
             kwargs[key] = float(value)
+        elif key == "tokens":
+            if not isinstance(value, dict):
+                raise ValueError("tokens must be a JSON object mapping project_id to token")
+            kwargs[key] = {
+                str(pid).strip(): str(tok).strip()
+                for pid, tok in value.items()
+                if str(pid).strip() and str(tok).strip()
+            }
         else:
             kwargs[key] = str(value).strip()
     return YapiSettings(**kwargs)
@@ -186,6 +201,48 @@ def load_file_settings() -> YapiSettings:
     if not isinstance(raw, dict):
         raise ValueError(f"config file must be a JSON object: {path}")
     return _from_mapping(raw)
+
+
+def config_file_path() -> Path | None:
+    """Writable config path for pool write-back: YAPI_MCP_CONFIG (may not exist
+    yet) or an existing cwd config file; None when nothing is addressable."""
+    explicit = os.environ.get(CONFIG_ENV)
+    if explicit:
+        return Path(explicit).expanduser()
+    cwd = Path.cwd()
+    for name in CONFIG_FILENAMES:
+        candidate = cwd / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def merge_token_pool(path: Path, fetched: dict[str, str]) -> dict[str, int]:
+    """Merge fetched project tokens into the config file's tokens map.
+
+    Add/update only — existing entries not present in `fetched` are kept.
+    Atomic replace via temp file. Values are never returned to callers of
+    the MCP tool; the summary counts are safe to print.
+    """
+    if path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config file must be a JSON object: {path}")
+    existing = data.get("tokens") or {}
+    if not isinstance(existing, dict):
+        raise ValueError(f'"tokens" must be a JSON object in config file: {path}')
+    merged = {str(k): str(v) for k, v in existing.items() if str(v).strip()}
+    added = sum(1 for k in fetched if k not in merged)
+    merged.update({str(k): str(v) for k, v in fetched.items() if str(v).strip()})
+    data["tokens"] = merged
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    tmp.replace(path)
+    return {"pool_size": len(merged), "updated": len(fetched), "added": added}
 
 
 def load_env_settings() -> YapiSettings:

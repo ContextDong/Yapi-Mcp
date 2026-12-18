@@ -272,6 +272,23 @@ class YapiClient:
                 return token
         raise YapiError("未能解析项目 open token")
 
+    def list_groups(self) -> list[dict[str, Any]]:
+        """List groups visible to the current login (requires login session)."""
+        data = self._get("/api/group/list")
+        return data if isinstance(data, list) else []
+
+    def list_projects(self, group_id: int, *, limit: int = 500) -> list[dict[str, Any]]:
+        """List projects under a group (requires login session)."""
+        data = self._get(
+            "/api/project/list",
+            {"group_id": group_id, "page": 1, "limit": limit},
+        )
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return data.get("list") or []
+        return []
+
 
 def resolve_connection(
     *,
@@ -297,6 +314,16 @@ def resolve_connection(
     )
     if not settings.base_url and url_base:
         settings.base_url = url_base
+    # Per-project token pool beats the generic token; an explicit token= call arg wins over both.
+    if (
+        token is None
+        and parts is not None
+        and parts.project_id is not None
+        and settings.tokens
+    ):
+        pooled = settings.tokens.get(str(parts.project_id))
+        if pooled:
+            settings.token = pooled
     return settings, parts
 
 

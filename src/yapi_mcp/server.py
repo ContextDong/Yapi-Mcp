@@ -10,8 +10,10 @@ from mcp.server import MCPServer
 from .client import YapiError, login_with_password, open_client
 from .config import (
     clear_runtime_secrets,
+    config_file_path,
     get_runtime_settings,
     load_settings,
+    merge_token_pool,
     update_runtime_settings,
 )
 from .normalize import (
@@ -107,10 +109,12 @@ def yapi_get_config() -> str:
                 "config file (.yapi-mcp.json or YAPI_MCP_CONFIG)",
             ],
             "auth_priority": [
-                "1. project open token (YAPI_TOKEN non-JWT)",
-                "2. explicit Cookie / login JWT",
-                "3. persisted session file",
-                "4. YAPI_EMAIL + YAPI_PASSWORD auto-login",
+                "1. explicit token= tool arg",
+                "2. token pool: .yapi-mcp.json tokens[project_id]",
+                "3. project open token (YAPI_TOKEN non-JWT)",
+                "4. explicit Cookie / login JWT",
+                "5. persisted session file",
+                "6. YAPI_EMAIL + YAPI_PASSWORD auto-login",
             ],
         }
     )
@@ -202,6 +206,103 @@ def yapi_fetch_project_token(
             )
     except YapiError as exc:
         return _dumps({"error": str(exc), "errcode": exc.errcode})
+
+
+@mcp.tool()
+def yapi_sync_project_tokens(
+    group_id: int | None = None,
+    project_ids: list[int] | None = None,
+    dry_run: bool = False,
+    base_url: str | None = None,
+) -> str:
+    """Enumerate accessible projects and refresh the per-project token pool.
+
+    Needs a login session (cookie or email/password) — refuses in open-token
+    mode. Enumerates all groups/projects (or filter by group_id / project_ids),
+    fetches each durable project open token, and merges into tokens[project_id]
+    in the config file (YAPI_MCP_CONFIG or cwd). Add/update only, never deletes.
+    Token values are never echoed — counts and lengths only. dry_run=true skips
+    the write and reports what would change.
+    """
+    try:
+        with open_client(base_url=base_url) as (client, _):
+            if client.auth_mode == "open":
+                raise YapiError(
+                    "当前为项目 open token 模式，无法拉取其它项目 token；"
+                    "请改用登录会话（配置 cookie 或邮箱密码）。"
+                )
+            if project_ids:
+                projects: list[dict[str, Any]] = [{"_id": pid} for pid in project_ids]
+            elif group_id is not None:
+                projects = client.list_projects(group_id)
+            else:
+                projects = []
+                for group in client.list_groups():
+                    gid = group.get("_id") if isinstance(group, dict) else None
+                    if gid is None:
+                        continue
+                    projects.extend(client.list_projects(int(gid)))
+            pids: list[int] = []
+            names: dict[int, str] = {}
+            for row in projects:
+                pid = row.get("_id") if isinstance(row, dict) else None
+                if pid is None:
+                    continue
+                key = int(pid)
+                if key not in names:
+                    pids.append(key)
+                    names[key] = str(row.get("name") or "")
+            fetched: dict[str, str] = {}
+            failed: list[dict[str, Any]] = []
+            for pid in pids:
+                try:
+                    fetched[str(pid)] = client.get_project_token(pid)
+                except YapiError as exc:
+                    failed.append(
+                        {"project_id": pid, "name": names.get(pid, ""), "error": str(exc)}
+                    )
+            if dry_run:
+                return _dumps(
+                    {
+                        "base_url": client.base_url,
+                        "dry_run": True,
+                        "enumerated": len(pids),
+                        "would_update": len(fetched),
+                        "would_add": sum(1 for k in fetched if k not in _existing_pool()),
+                        "failed": failed,
+                    }
+                )
+            path = config_file_path()
+            if path is None:
+                raise YapiError(
+                    "无法定位可写配置文件：请设置 YAPI_MCP_CONFIG 指向 .yapi-mcp.json，"
+                    "或在含 .yapi-mcp.json 的目录启动 MCP"
+                )
+            summary = merge_token_pool(path, fetched)
+            return _dumps(
+                {
+                    "base_url": client.base_url,
+                    "enumerated": len(pids),
+                    "updated": summary["updated"],
+                    "added": summary["added"],
+                    "failed": failed,
+                    "pool_size": summary["pool_size"],
+                    "config_file": str(path),
+                    "hint": (
+                        "Token pool saved (values not echoed). Config is re-read per "
+                        "request — no MCP restart needed. New projects next time: rerun."
+                    ),
+                }
+            )
+    except YapiError as exc:
+        return _dumps({"error": str(exc), "errcode": exc.errcode})
+
+
+def _existing_pool() -> dict[str, str]:
+    try:
+        return load_settings().tokens
+    except Exception:
+        return {}
 
 
 @mcp.tool()
